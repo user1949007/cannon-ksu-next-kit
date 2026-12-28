@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Build KernelSU-Next (v3.4.0-legacy driver + v3.4.2 manager, KSU_VERSION=33355)
+# into the Xiaomi cannon 4.14.141 kernel, repack the stock boot.img.
+#
+# Runs on Linux (Ubuntu 20.04 recommended, or the GitHub Actions workflow).
+# Needs: git make bc bison flex libssl-dev gcc g++ python3
+#        aarch64-linux-gnu- binutils (aarch64-linux-gnu-gcc)
+#        Android clang 9.0.3  (clang-r353983c) in $CLANG_DIR
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")" && pwd)
+OUT=${OUT:-$ROOT/out}
+SRC=${SRC:-$ROOT/src}
+CLANG_DIR=${CLANG_DIR:-/opt/clang}
+JOBS=${JOBS:-$(nproc)}
+CROSS=${CROSS:-aarch64-linux-gnu-}
+KSU_REF=${KSU_REF:-v3.4.0-legacy}
+KSU_VERSION=${KSU_VERSION:-33355}
+# stock kernel version tag so vermagic matches /vendor/lib/modules
+LOCALVER=${LOCALVER:--g602b429}
+BUILD_TS=${BUILD_TS:-"Thu Nov 19 00:00:00 UTC 2020"}
+
+echo "== 0. toolchain check"
+command -v make git bc flex bison python3 >/dev/null
+[ -x "$CLANG_DIR/bin/clang" ] || { echo "clang not found in $CLANG_DIR"; exit 1; }
+"$CLANG_DIR/bin/clang" --version | head -1
+command -v "${CROSS}gcc" >/dev/null || true
+
+echo "== 1. kernel source (MiCode cannon-q-oss, 4.14.141)"
+mkdir -p "$OUT"
+if [ ! -d "$SRC/.git" ]; then
+  git clone --depth 1 --branch cannon-q-oss \
+    https://github.com/MiCode/Xiaomi_Kernel_OpenSource.git "$SRC"
+fi
+cd "$SRC"
+V=$(awk '/^VERSION/{v=$3} /^PATCHLEVEL/{p=$3} /^SUBLEVEL/{s=$3} END{print v"."p"."s}' Makefile)
+echo "   kernel version: $V"
+[ "$V" = "4.14.141" ] || echo "   WARNING: expected 4.14.141, got $V"
+
+echo "== 2. KernelSU-Next v3.4.0-legacy driver -> drivers/kernelsu"
+if [ ! -d drivers/kernelsu ]; then
+  rm -rf /tmp/ksu-src
+  git clone --depth 1 --branch "$KSU_REF" \
+    https://github.com/KernelSU-Next/KernelSU-Next.git /tmp/ksu-src
+  cp -a /tmp/ksu-src/kernel drivers/kernelsu
+  rm -rf drivers/kernelsu/.vscode drivers/kernelsu/.git
+  grep -q 'kernelsu/' drivers/Makefile || \
+    printf 'obj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+  grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
+    sed -i '$i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+fi
+
+echo "== 3. manual hooks patch (drivers/input, fs/exec, fs/open, fs/read_write, fs/stat, kernel/reboot)"
+if ! grep -q 'ksu_handle_sys_reboot' kernel/reboot.c; then
+  patch -p1 --forward < "$ROOT/cannon-4.14.141-manual-hooks.patch"
+fi
+
+echo "== 4. defconfig"
+DEF=arch/arm64/configs/cannon_user_defconfig
+sed -i \
+  -e 's/^CONFIG_LOCALVERSION_AUTO=y/# CONFIG_LOCALVERSION_AUTO is not set/' \
+  -e 's/^CONFIG_LTO_CLANG=y/# CONFIG_LTO_CLANG is not set/' \
+  -e 's/^CONFIG_CFI_CLANG=y/# CONFIG_CFI_CLANG is not set/' \
+  "$DEF"
+if ! grep -q '^CONFIG_KSU=y' "$DEF"; then
+  cat >> "$DEF" <<EOF
+
+# KernelSU-Next (added by build.sh)
+CONFIG_LOCALVERSION="$LOCALVER"
+CONFIG_KSU=y
+CONFIG_KSU_MANUAL_HOOK=y
+# CONFIG_KSU_DEBUG is not set
+# CONFIG_IKCONFIG is not set
+# CONFIG_KALLSYMS_ALL is not set
+EOF
+fi
+
+echo "== 5. build Image.gz-dtb (clang 9.0.3, no LTO/CFI, gcc binutils)"
+export PATH="$CLANG_DIR/bin:$PATH"
+make O="$OUT" ARCH=arm64 \
+  CC=clang CLANG_TRIPLE=${CROSS} CROSS_COMPILE=${CROSS} \
+  HOSTCC=gcc HOSTCXX=g++ \
+  KBUILD_BUILD_USER=builder KBUILD_BUILD_HOST=c4-miui-ota-bd094.bj \
+  KBUILD_BUILD_TIMESTAMP="$BUILD_TS" \
+  KSU_VERSION_OVERRIDE="$KSU_VERSION" \
+  cannon_user_defconfig
+make O="$OUT" ARCH=arm64 \
+  CC=clang CLANG_TRIPLE=${CROSS} CROSS_COMPILE=${CROSS} \
+  HOSTCC=gcc HOSTCXX=g++ \
+  KBUILD_BUILD_USER=builder KBUILD_BUILD_HOST=c4-miui-ota-bd094.bj \
+  KBUILD_BUILD_TIMESTAMP="$BUILD_TS" \
+  KSU_VERSION_OVERRIDE="$KSU_VERSION" \
+  -j"$JOBS" Image.gz-dtb
+
+IMG=$OUT/arch/arm64/boot/Image.gz-dtb
+ls -lh "$IMG"
+
+echo "== 6. sanity: version string in kernel"
+python3 - "$IMG" <<'PY'
+import sys, zlib
+d = open(sys.argv[1], 'rb').read()
+o = zlib.decompressobj(16 + zlib.MAX_WBITS)
+u = o.decompress(d[:4 * 1024 * 1024])
+i = u.find(b'Linux version 4.14')
+print('   ', u[i:i + 120].split(b'\0')[0].decode('latin1'))
+PY
+
+echo "== 7. repack boot.img"
+mkdir -p "$ROOT/dist"
+python3 "$ROOT/repack_boot.py" repack "$ROOT/bootbase" "$IMG" \
+  "$ROOT/dist/boot_ksu_next_v3.4.2_cannon.img" \
+  "$ROOT/dist/vbmeta_disabled.img"
+sha256sum "$ROOT/dist/boot_ksu_next_v3.4.2_cannon.img" | tee "$ROOT/dist/SHA256SUMS"
+echo "DONE -> $ROOT/dist/"
