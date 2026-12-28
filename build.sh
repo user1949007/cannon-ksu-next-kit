@@ -46,6 +46,27 @@ if [ ! -d drivers/kernelsu ]; then
   # kernel sources include "uapi/xxx.h" relative to drivers/kernelsu -> repo-root uapi/ must sit inside it
   cp -a /tmp/ksu-src/uapi drivers/kernelsu/uapi
   rm -rf drivers/kernelsu/.vscode drivers/kernelsu/.git
+  # 4.14.141 lacks strscpy_pad (backported in 4.14.222) and kvcalloc (added in 4.16).
+  # Shim both in kernel_compat.h; kvmalloc_array exists in this tree and handles overflow.
+  python3 - <<'PY'
+p = 'drivers/kernelsu/compat/kernel_compat.h'
+s = open(p).read()
+key = '#endif // #ifndef __KSU_H_KERNEL_COMPAT'
+shim = (
+    '\n// 4.14.141 compat shims (added by cannon build kit)\n'
+    '#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 222)\n'
+    '#define strscpy_pad __strscpy_pad\n'
+    '#endif\n'
+    '#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 16, 0) && !defined(kvcalloc)\n'
+    '#define kvcalloc(n, size, flags) kvmalloc_array((n), (size), (flags) | __GFP_ZERO)\n'
+    '#endif\n\n'
+)
+if 'cannon build kit' not in s:
+    assert key in s, 'anchor not found in kernel_compat.h'
+    s = s.replace(key, shim + key, 1)
+    open(p, 'w').write(s)
+    print('   ksu compat shim injected')
+PY
   grep -q 'kernelsu/' drivers/Makefile || \
     printf 'obj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
   grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
