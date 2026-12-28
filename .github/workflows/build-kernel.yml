@@ -43,6 +43,18 @@ jobs:
           export CLANG_DIR=/opt/clang
           bash build.sh 2>&1 | tee build.log
 
+      - name: Upload ABI diagnostics (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: abi-diag-full
+          path: |
+            out/abi_report.txt
+            out/Module.symvers
+            out/.config
+            out/config.diff
+          if-no-files-found: ignore
+
       - name: Upload boot image (workflow artifact)
         uses: actions/upload-artifact@v4
         with:

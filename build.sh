@@ -364,6 +364,9 @@ diff -u "$ROOT/stock.config" "$OUT/.config" | grep -E '^[+-][^+-]' > "$OUT/confi
 echo "   config delta vs stock ($(wc -l < "$OUT/config.diff" | tr -d ' ') lines):"
 sed 's/^/     /' "$OUT/config.diff"
 
+echo "== 4b. diag: do stock-drop-only Kconfig symbols exist in this OSS tree?"
+grep -rn "RTMM\|KTRACE" --include='Kconfig*' . 2>/dev/null | head -20 || true
+
 echo "== 5. build Image.gz-dtb (stock config, clang 9.0.3 + ld.lld, LTO+CFI ON like stock)"
 export PATH="$CLANG_DIR/bin:$PATH"
 make O="$OUT" ARCH=arm64 \
@@ -375,7 +378,7 @@ make O="$OUT" ARCH=arm64 \
   -j"$JOBS" Image.gz-dtb
 
 echo "== 5b. ABI self-check: built kernel vs stock vendor modules (WiFi/BT/GPS/FM)"
-python3 "$ROOT/verify_compat.py" "$OUT/Module.symvers" "$ROOT/expected_module_crcs.json"
+python3 "$ROOT/verify_compat.py" "$OUT/Module.symvers" "$ROOT/expected_kernel_crcs.json"
 
 IMG=$OUT/arch/arm64/boot/Image.gz-dtb
 ls -lh "$IMG"

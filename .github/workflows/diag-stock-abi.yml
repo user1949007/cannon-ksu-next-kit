@@ -1,0 +1,53 @@
+name: diag-stock-abi
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag-stock:
+    runs-on: ubuntu-latest
+    container: ubuntu:20.04
+    steps:
+      - name: Checkout kit
+        uses: actions/checkout@v4
+
+      - name: Install build deps (Ubuntu 20.04)
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            git make bc bison flex libssl-dev gcc g++ ca-certificates \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu python3 python2 patch perl wget
+
+      - name: Fetch Android clang 9.0.3 (r353983c)
+        run: |
+          ln -sf /usr/bin/python2 /usr/bin/python
+          wget -q -O /tmp/clang.tgz \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android10-release/clang-r353983c.tar.gz"
+          mkdir -p /opt/clang
+          tar xzf /tmp/clang.tgz -C /opt/clang
+          /opt/clang/bin/clang --version
+
+      - name: Build stock-only kernel and check ABI
+        shell: bash
+        run: |
+          set -o pipefail
+          export PATH=/opt/clang/bin:$PATH
+          export CLANG_DIR=/opt/clang
+          bash diag_stock_abi.sh 2>&1 | tee diag.log
+
+      - name: Upload diag report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: abi-diag-stock
+          path: |
+            diag.log
+            out_stock/abi_report.txt
+            out_stock/Module.symvers
+            out_stock/.config
+            out_stock/config.diff
+          if-no-files-found: ignore
