@@ -106,12 +106,12 @@ def patch_dispatch(s):
 
 
 edit('uapi/supercall.h', patch_uapi)
-edit('kernel/supercall/dispatch.c', patch_dispatch)
+edit('supercall/dispatch.c', patch_dispatch)
 
 # verify
 with open(os.path.join(root, 'uapi/supercall.h'), encoding='utf-8', errors='surrogateescape') as f:
     u = f.read().replace('\r\n', '\n')
-with open(os.path.join(root, 'kernel/supercall/dispatch.c'), encoding='utf-8', errors='surrogateescape') as f:
+with open(os.path.join(root, 'supercall/dispatch.c'), encoding='utf-8', errors='surrogateescape') as f:
     d = f.read().replace('\r\n', '\n')
 for pat in ('#define KERNEL_SU_UAPI_VERSION 5', '#define EVENT_SERVICES 4',
             'KSU_FEATURE_FLAG_SUPPORTED', 'KSU_FEATURE_FLAG_FORCED'):
