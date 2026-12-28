@@ -200,5 +200,5 @@ mkdir -p "$ROOT/dist"
 python3 "$ROOT/repack_boot.py" repack "$ROOT/bootbase" "$IMG" \
   "$ROOT/dist/boot_ksu_next_v3.4.2_cannon.img" \
   "$ROOT/dist/vbmeta_disabled.img"
-sha256sum "$ROOT/dist/boot_ksu_next_v3.4.2_cannon.img" | tee "$ROOT/dist/SHA256SUMS"
+( cd "$ROOT/dist" && sha256sum boot_ksu_next_v3.4.2_cannon.img vbmeta_disabled.img | tee SHA256SUMS )
 echo "DONE -> $ROOT/dist/"

@@ -18,18 +18,25 @@ build.sh                               一键编译 + 打包（Linux）
 repack_boot.py                         boot.img v2 解包/重打包（含 AVB 哈希重算）
 cannon-4.14.141-manual-hooks.patch     6 个文件的手动钩子补丁（对 4.14.141 原文件 dry-run 通过）
 bootbase/                              原厂 boot.img 拆出的 header/ramdisk/dtb/vbmeta/footer（938K）
-.github/workflows/build-kernel.yml     GitHub Actions 云编译 workflow
+prebuilt/                              KernelSU-Next 管理器 APK（随 Release 一起发布）
+scripts/flash_boot.bat|.sh             fastboot 刷机脚本（随 Release 一起发布）
+.github/workflows/build-kernel.yml     GitHub Actions 云编译 workflow（编译完自动发 Release 供公开下载）
 ```
 
 ## 怎么跑（选一种）
 
 ### A. GitHub Actions（不用装 Linux，推荐）
 
-1. 在 GitHub 建一个空仓库（私有也行），把本目录**所有文件**推上去（含 `bootbase/`、`.github/`）
-2. 打开仓库 → Actions → `build-cannon-ksu-next` → Run workflow
-3. 约 15~25 分钟，跑完在该次运行的 Artifacts 里下载：
-   `boot_ksu_next_v3.4.2_cannon.img`、`vbmeta_disabled.img`、`SHA256SUMS`
-4. 编译若报错，`build-log` artifact 里有完整日志
+1. 把本目录**所有文件**推到仓库（含 `bootbase/`、`.github/`、`prebuilt/`、`scripts/`）
+2. push 到 `main` 或在 Actions 里点 `build-cannon-ksu-next` → Run workflow
+3. 约 15~25 分钟，跑完自动发布到 **GitHub Release**（滚动更新，仓库公开后任何人免登录可下）：
+   - 发布页：<https://github.com/user1949007/cannon-ksu-next-kit/releases/tag/v3.4.2-cannon>
+   - 固定直链：<https://github.com/user1949007/cannon-ksu-next-kit/releases/latest/download/boot_ksu_next_v3.4.2_cannon.img>
+   - 每次构建会先删除同名 tag 的旧 release 再重建，重新上传全部附件：
+     `boot_ksu_next_v3.4.2_cannon.img`、`vbmeta_disabled.img`、`SHA256SUMS`、
+     `KernelSU_Next_v3.4.2_33355-release.apk`、`flash_boot.bat`、`flash_boot.sh`
+4. 同时仍保留该次运行的 Artifacts（30 天过期），两边都能下
+5. 编译若报错，`build-log` artifact 里有完整日志
 
 ### B. 本地 Linux（Ubuntu 20.04 / WSL Ubuntu 20.04 均可）
 

@@ -5,6 +5,10 @@ on:
   push:
     branches: [ main, master ]
 
+# GITHUB_TOKEN needs write access to create/update the release
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,7 +22,7 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
-            git make bc bison flex libssl-dev gcc g++ ca-certificates \
+            git make bc bison flex libssl-dev gcc g++ ca-certificates curl \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu python3 python2 patch perl wget
 
       - name: Fetch Android clang 9.0.3 (r353983c)
@@ -39,7 +43,7 @@ jobs:
           export CLANG_DIR=/opt/clang
           bash build.sh 2>&1 | tee build.log
 
-      - name: Upload boot image
+      - name: Upload boot image (workflow artifact)
         uses: actions/upload-artifact@v4
         with:
           name: boot_ksu_next_v3.4.2_cannon
@@ -48,6 +52,116 @@ jobs:
             dist/vbmeta_disabled.img
             dist/SHA256SUMS
           if-no-files-found: error
+
+      - name: Publish to GitHub Release (rolling, public download)
+        if: success()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: v3.4.2-cannon
+        run: |
+          set -euo pipefail
+          API="https://api.github.com/repos/$REPO"
+          UP="https://uploads.github.com/repos/$REPO"
+          AUTH="Authorization: Bearer $GH_TOKEN"
+          ACC="Accept: application/vnd.github+json"
+
+          echo "== clean SHA256SUMS (relative names, no runner paths) =="
+          ( cd dist && sha256sum boot_ksu_next_v3.4.2_cannon.img vbmeta_disabled.img | tee SHA256SUMS )
+
+          echo "== remove previous release/tag for $TAG (rolling release) =="
+          OLD_ID=$(curl -s -H "$AUTH" -H "$ACC" "$API/releases/tags/$TAG" \
+            | python3 -c "import sys,json; print(json.load(sys.stdin).get('id',''))" || true)
+          if [ -n "$OLD_ID" ]; then
+            curl -sS -X DELETE -H "$AUTH" -H "$ACC" "$API/releases/$OLD_ID" >/dev/null || true
+            echo "deleted old release id=$OLD_ID"
+          fi
+          curl -sS -X DELETE -H "$AUTH" -H "$ACC" "$API/git/refs/tags/$TAG" >/dev/null || true
+
+          cat > release_notes.md <<'EOF'
+          ## KernelSU-Next v3.4.2 for Redmi Note 9 5G (cannon / M2007J22C)
+
+          Kernel `4.14.141-g602b429` with **KernelSU-Next v3.4.0-legacy driver (manual hook)**, manager/ksud version `33355`.
+
+          ### Files
+          | File | Path in device | Notes |
+          |---|---|---|
+          | `boot_ksu_next_v3.4.2_cannon.img` | `boot` | patched boot image (kernel + stock ramdisk/dtb, AVB-hash refreshed) |
+          | `vbmeta_disabled.img` | `vbmeta` | AVB verification disabled (flags=2), needed on some unlocked bootloaders |
+          | `KernelSU_Next_v3.4.2_33355-release.apk` | Android app | manager APK, install after boot |
+          | `SHA256SUMS` | - | verify with `sha256sum -c SHA256SUMS` |
+          | `flash_boot.bat` / `flash_boot.sh` | PC | one-click fastboot flash helper |
+
+          ### Flash (bootloader must be UNLOCKED)
+          ```bash
+          adb reboot bootloader
+          fastboot getvar unlocked            # must print: unlocked: yes
+          fastboot flash boot boot_ksu_next_v3.4.2_cannon.img
+          fastboot flash vbmeta vbmeta_disabled.img
+          fastboot reboot
+          ```
+          Then install the APK and open it - it should show `Installed - 33355`.
+
+          ### Notes
+          - `uname -r` stays `4.14.141-g602b429`, `vermagic` matches stock vendor modules.
+          - ramdisk / dtb / cmdline are byte-identical to the stock MIUI 12 boot image.
+          - AVB hash descriptor + footer are recomputed for the new image size.
+          - This kernel contains KernelSU-Next ONLY (no SUSFS kernel patch yet).
+          EOF
+
+          TAG="$TAG" python3 - <<'PY' > release.json
+          import json, os
+          print(json.dumps({
+              "tag_name": os.environ["TAG"],
+              "target_commitish": os.environ.get("GITHUB_SHA", "main"),
+              "name": "KernelSU-Next v3.4.2 for cannon (kernel 4.14.141-g602b429)",
+              "body": open("release_notes.md", encoding="utf-8").read(),
+              "draft": False,
+              "prerelease": False,
+              "make_latest": "true",
+          }))
+          PY
+
+          echo "== create release $TAG =="
+          curl -sS -X POST -H "$AUTH" -H "$ACC" -H "Content-Type: application/json" \
+            --data @release.json "$API/releases" > release_resp.json
+          RID=$(python3 -c "import json; d=json.load(open('release_resp.json')); print(d.get('id') or (_ for _ in ()).throw(SystemExit('create release failed: %s' % d)))")
+          echo "release id = $RID"
+
+          echo "== upload assets =="
+          for f in \
+            dist/boot_ksu_next_v3.4.2_cannon.img \
+            dist/vbmeta_disabled.img \
+            dist/SHA256SUMS \
+            prebuilt/KernelSU_Next_v3.4.2_33355-release.apk \
+            scripts/flash_boot.bat \
+            scripts/flash_boot.sh ; do
+            name=$(basename "$f")
+            echo "-> $name ($(stat -c%s "$f") bytes)"
+            curl -sS --fail -X POST \
+              -H "$AUTH" -H "$ACC" \
+              -H "Content-Type: application/x-www-form-urlencoded" \
+              --data-binary @"$f" \
+              "$UP/releases/$RID/assets?name=$name" > "asset_$name.json"
+          done
+
+          echo "== verify asset list =="
+          curl -sS -H "$AUTH" -H "$ACC" "$API/releases/$RID/assets?per_page=100" \
+            | python3 -c "import sys,json;[print(a['name'], a['size'], a['browser_download_url']) for a in json.load(sys.stdin)]"
+
+          echo "== summary =="
+          {
+            echo "### Download (public, no login)"
+            echo ""
+            echo "Release page: https://github.com/$REPO/releases/tag/$TAG"
+            echo ""
+            echo "| Asset | URL |"
+            echo "|---|---|"
+            for name in boot_ksu_next_v3.4.2_cannon.img vbmeta_disabled.img SHA256SUMS KernelSU_Next_v3.4.2_33355-release.apk flash_boot.bat flash_boot.sh ; do
+              echo "| $name | https://github.com/$REPO/releases/download/$TAG/$name |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload build log on failure
         if: failure()
