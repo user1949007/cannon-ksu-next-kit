@@ -135,7 +135,14 @@ if 'int path_umount(' not in t:
 PY
 
 echo "== 3c. neutralize scripts/setlocalversion (stock vermagic has no + suffix)"
-printf '#!/bin/sh\nexit 0\n' > scripts/setlocalversion
+cat > scripts/setlocalversion <<'SETLOCAL'
+#!/bin/sh
+# cannon build kit: emit CONFIG_LOCALVERSION only, never the git "+" dirty suffix
+if [ -f include/config/auto.conf ]; then
+	. include/config/auto.conf
+fi
+printf '%s' "$CONFIG_LOCALVERSION"
+SETLOCAL
 chmod +x scripts/setlocalversion
 
 echo "== 4. defconfig"
