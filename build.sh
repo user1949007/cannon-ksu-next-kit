@@ -43,6 +43,8 @@ if [ ! -d drivers/kernelsu ]; then
   git clone --depth 1 --branch "$KSU_REF" \
     https://github.com/KernelSU-Next/KernelSU-Next.git /tmp/ksu-src
   cp -a /tmp/ksu-src/kernel drivers/kernelsu
+  # kernel sources include "uapi/xxx.h" relative to drivers/kernelsu -> repo-root uapi/ must sit inside it
+  cp -a /tmp/ksu-src/uapi drivers/kernelsu/uapi
   rm -rf drivers/kernelsu/.vscode drivers/kernelsu/.git
   grep -q 'kernelsu/' drivers/Makefile || \
     printf 'obj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
