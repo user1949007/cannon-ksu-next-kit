@@ -28,6 +28,7 @@ import sys
 
 PAGE = 2048
 FOOTER = 64
+VBMETA_PAD = 4096  # stock vbmeta.img / avbtool --padding_size
 
 
 def align(n, ps=PAGE):
@@ -121,8 +122,10 @@ def cmd_repack(base, kernel, out, vbmeta_out=None):
     print('kernel sha256:     %s' % hashlib.sha256(k).hexdigest())
 
     if vbmeta_out:
-        # empty vbmeta with AVB_VBMETA_IMAGE_FLAGS_VERIFICATION_DISABLED (2)
-        v = bytearray(256)
+        # empty vbmeta with AVB_VBMETA_IMAGE_FLAGS_VERIFICATION_DISABLED (2),
+        # zero-padded to the stock vbmeta.img image size (4096) so the file
+        # matches what avbtool make_vbmeta_image --flags 2 --padding_size 4096 emits.
+        v = bytearray(VBMETA_PAD)
         v[0:4] = b'AVB0'
         struct.pack_into('>II', v, 4, 1, 0)
         struct.pack_into('>Q', v, 12, 0)
@@ -130,7 +133,7 @@ def cmd_repack(base, kernel, out, vbmeta_out=None):
         struct.pack_into('>I', v, 28, 0)
         struct.pack_into('>I', v, 120, 2)
         open(vbmeta_out, 'wb').write(v)
-        print('wrote %s (flags=2 VERIFICATION_DISABLED)' % vbmeta_out)
+        print('wrote %s (%d bytes, flags=2 VERIFICATION_DISABLED)' % (vbmeta_out, len(v)))
 
 
 if __name__ == '__main__':
