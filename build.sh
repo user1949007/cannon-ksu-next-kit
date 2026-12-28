@@ -134,6 +134,125 @@ if 'int path_umount(' not in t:
     print('   fs/internal.h: path_umount declared')
 PY
 
+echo "== 3d. pre-apply KernelSU Kbuild runtime source edits (CRITICAL for boot)"
+# drivers/kernelsu/Kbuild patches include/linux/seccomp.h and security/selinux/* with
+# $(shell sed -i ...) while make is already running. objects compiled before that edit
+# keep the old struct seccomp layout inside task_struct, objects compiled after use the
+# new one -> cross-object ABI mismatch -> the kernel dies before the boot logo (device
+# hangs on the "bootloader unlocked" warning). Apply the exact same edits up-front so
+# the entire tree is compiled against one consistent layout, and Kbuild's own checks
+# (grep -q) become no-ops.
+python3 - <<'PY'
+import re
+
+def rd(p): return open(p, encoding='utf-8', errors='surrogateescape').read()
+def wr(p, s): open(p, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(s)
+
+# 1) include/linux/seccomp.h: atomic_t filter_count in struct seccomp (task_struct field!)
+p = 'include/linux/seccomp.h'
+s = rd(p)
+if 'atomic_t filter_count;' not in s:
+    assert '#include <linux/thread_info.h>' in s, 'thread_info.h include missing'
+    s = s.replace('#include <linux/thread_info.h>',
+                  '#include <linux/thread_info.h>\n#include <linux/atomic.h>', 1)
+    assert '\tint mode;\n' in s, 'int mode; missing in struct seccomp'
+    s = s.replace('\tint mode;\n', '\tint mode;\n\tatomic_t filter_count;\n', 1)
+    wr(p, s)
+    print('   seccomp.h: filter_count added to struct seccomp')
+
+# 2) security/selinux/hooks.c: inode->i_security / cred->security -> helper accessors
+p = 'security/selinux/hooks.c'
+s = rd(p)
+if 'selinux_inode(inode)' not in s:
+    s = s.replace('struct inode_security_struct *isec = inode->i_security',
+                  'struct inode_security_struct *isec = selinux_inode(inode)')
+    s = s.replace('return inode->i_security', 'return selinux_inode(inode)')
+    s = re.sub(r'\bisec = inode->i_security;', 'isec = selinux_inode(inode);', s)
+    wr(p, s)
+    print('   selinux/hooks.c: selinux_inode() applied')
+s = rd(p)
+if not re.search(r'selinux_cred\(.*\)', s):
+    s = s.replace('tsec = cred->security;', 'tsec = selinux_cred(cred);')
+    s = s.replace('const struct task_security_struct *tsec = cred->security;',
+                  'const struct task_security_struct *tsec = selinux_cred(cred);')
+    s = s.replace('const struct task_security_struct *tsec = current_security();',
+                  'const struct task_security_struct *tsec = selinux_cred(current_cred());')
+    s = s.replace('old_tsec = current_security();', 'old_tsec = selinux_cred(current_cred());')
+    s = s.replace('new_tsec = bprm->cred->security;', 'new_tsec = selinux_cred(bprm->cred);')
+    s = s.replace('tsec = new->security;', 'tsec = selinux_cred(new);')
+    s = s.replace('tsec = new_creds->security;', 'tsec = selinux_cred(new_creds);')
+    s = s.replace('old_tsec = old->security;', 'old_tsec = selinux_cred(old);')
+    s = s.replace('const struct task_security_struct *old_tsec = old->security;',
+                  'const struct task_security_struct *old_tsec = selinux_cred(old);')
+    s = s.replace('struct task_security_struct *tsec = new->security;',
+                  'struct task_security_struct *tsec = selinux_cred(new);')
+    s = s.replace('__tsec = current_security();', '__tsec = selinux_cred(current_cred());')
+    s = s.replace('__tsec = __task_cred(p)->security;', '__tsec = selinux_cred(__task_cred(p));')
+    s = s.replace('current_security()', 'selinux_cred(current_cred())')
+    s = s.replace('old->security', 'selinux_cred(old)')
+    wr(p, s)
+    print('   selinux/hooks.c: selinux_cred() applied')
+
+# 3) security/selinux/selinuxfs.c
+p = 'security/selinux/selinuxfs.c'
+s = rd(p)
+if 'selinux_inode(inode)' not in s:
+    s = s.replace('(struct inode_security_struct *)inode->i_security', 'selinux_inode(inode)')
+    wr(p, s)
+    print('   selinux/selinuxfs.c: selinux_inode() applied')
+
+# 4) security/selinux/xfrm.c
+p = 'security/selinux/xfrm.c'
+s = rd(p)
+if 'selinux_cred' not in s:
+    s = s.replace('const struct task_security_struct *tsec = current_security();',
+                  'const struct task_security_struct *tsec = selinux_cred(current_cred());')
+    wr(p, s)
+    print('   selinux/xfrm.c: selinux_cred() applied')
+
+# 5) security/selinux/include/objsec.h: inline helpers
+p = 'security/selinux/include/objsec.h'
+tail = '#endif /* _SELINUX_OBJSEC_H_ */'
+s = rd(p)
+if 'selinux_inode' not in s:
+    assert tail in s, 'objsec.h endif anchor missing'
+    helper = ('static inline struct inode_security_struct *selinux_inode(\n'
+              '\t\t\t\t\t\tconst struct inode *inode)\n{\n\treturn inode->i_security;\n}\n')
+    s = s.replace(tail, helper + tail, 1)
+    wr(p, s)
+    print('   selinux/include/objsec.h: selinux_inode() added')
+s = rd(p)
+if not re.search(r'task_security_struct\s+\*selinux_cred', s):
+    helper = ('static inline struct task_security_struct *selinux_cred(const struct cred *cred)\n'
+              '{\n\treturn cred->security;\n}\n')
+    s = s.replace(tail, helper + tail, 1)
+    wr(p, s)
+    print('   selinux/include/objsec.h: selinux_cred() added')
+
+# 6) verify every KSU Kbuild grep-guard now short-circuits (no mid-build edits)
+import sys
+checks = [
+    ('atomic_t filter_count;', 'include/linux/seccomp.h', False),
+    ('selinux_inode(inode)', 'security/selinux/hooks.c', False),
+    (r'selinux_cred\(.*\)', 'security/selinux/hooks.c', True),
+    ('selinux_inode(inode)', 'security/selinux/selinuxfs.c', False),
+    ('selinux_cred', 'security/selinux/xfrm.c', False),
+    ('selinux_inode', 'security/selinux/include/objsec.h', False),
+    (r'task_security_struct\s+\*selinux_cred', 'security/selinux/include/objsec.h', True),
+]
+bad = []
+for pat, path, is_re in checks:
+    s = rd(path)
+    ok = bool(re.search(pat, s)) if is_re else (pat in s)
+    if not ok:
+        bad.append('%s missing in %s' % (pat, path))
+if bad:
+    print('FATAL: pre-patch incomplete, Kbuild would edit sources mid-build:')
+    for b in bad: print('   -', b)
+    sys.exit(1)
+print('   all KSU Kbuild runtime guards satisfied (no mid-build source edits)')
+PY
+
 echo "== 3c. neutralize scripts/setlocalversion (stock vermagic has no + suffix)"
 cat > scripts/setlocalversion <<'SETLOCAL'
 #!/bin/sh
