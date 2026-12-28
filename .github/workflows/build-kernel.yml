@@ -19,7 +19,7 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
             git make bc bison flex libssl-dev gcc g++ ca-certificates \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu python3 wget
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu python3 python-is-python3 wget
 
       - name: Fetch Android clang 9.0.3 (r353983c)
         run: |
