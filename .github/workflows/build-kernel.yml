@@ -19,10 +19,12 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends \
             git make bc bison flex libssl-dev gcc g++ ca-certificates \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu python3 python-is-python3 patch perl wget
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu python3 python2 patch perl wget
 
       - name: Fetch Android clang 9.0.3 (r353983c)
         run: |
+          # MTK tools (DrvGen.py etc.) and the AOSP clang wrapper are Python 2 scripts -> /usr/bin/python must be python2
+          ln -sf /usr/bin/python2 /usr/bin/python
           wget -q -O /tmp/clang.tgz \
             "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android10-release/clang-r353983c.tar.gz"
           mkdir -p /opt/clang
