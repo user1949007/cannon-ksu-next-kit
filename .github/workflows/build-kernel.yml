@@ -139,11 +139,15 @@ jobs:
             scripts/flash_boot.sh ; do
             name=$(basename "$f")
             echo "-> $name ($(stat -c%s "$f") bytes)"
-            curl -sS --fail-with-body -X POST \
+            code=$(curl -sS -o "asset_$name.json" -w '%{http_code}' -X POST \
               -H "$AUTH" -H "$ACC" \
               -H "Content-Type: application/octet-stream" \
               --data-binary @"$f" \
-              "$UP/releases/$RID/assets?name=$name" > "asset_$name.json" || { echo "UPLOAD FAILED $name:"; cat "asset_$name.json"; exit 1; }
+              "$UP/releases/$RID/assets?name=$name")
+            echo "   HTTP $code"
+            if [ "$code" != "201" ]; then
+              echo "UPLOAD FAILED $name:"; cat "asset_$name.json"; exit 1
+            fi
           done
 
           echo "== verify asset list =="
