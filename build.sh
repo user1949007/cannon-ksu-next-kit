@@ -18,7 +18,7 @@ KSU_REF=${KSU_REF:-v3.4.0-legacy}
 KSU_VERSION=${KSU_VERSION:-33355}
 # stock kernel version tag so vermagic matches /vendor/lib/modules
 LOCALVER=${LOCALVER:--g602b429}
-BUILD_TS=${BUILD_TS:-"Thu Nov 19 00:00:00 UTC 2020"}
+BUILD_TS=${BUILD_TS:-"Wed Nov 18 12:36:13 CST 2020"}
 
 echo "== 0. toolchain check"
 command -v make git bc flex bison python3 >/dev/null
@@ -133,6 +133,10 @@ if 'int path_umount(' not in t:
     open(h, 'w').write(t)
     print('   fs/internal.h: path_umount declared')
 PY
+
+echo "== 3c. neutralize scripts/setlocalversion (stock vermagic has no + suffix)"
+printf '#!/bin/sh\nexit 0\n' > scripts/setlocalversion
+chmod +x scripts/setlocalversion
 
 echo "== 4. defconfig"
 DEF=arch/arm64/configs/cannon_user_defconfig
