@@ -236,6 +236,23 @@ if 'susfs_is_current_ksu_domain' not in s:
     s = s.rstrip('\n') + '''
 
 #ifdef CONFIG_KSU_SUSFS
+u32 susfs_ksu_sid = 0;
+u32 susfs_priv_app_sid = 0;
+
+static void susfs_cache_sids(void)
+{
+	u32 sid = 0;
+
+	if (!security_secctx_to_secid(KERNEL_SU_CONTEXT, strlen(KERNEL_SU_CONTEXT), &sid))
+		susfs_ksu_sid = sid;
+
+	if (!security_secctx_to_secid("u:r:priv_app:s0:c512,c768",
+				      strlen("u:r:priv_app:s0:c512,c768"), &sid))
+		susfs_priv_app_sid = sid;
+
+	pr_info("susfs: ksu_sid=%u priv_app_sid=%u\\n", susfs_ksu_sid, susfs_priv_app_sid);
+}
+
 bool susfs_is_current_ksu_domain(void)
 {
 	return is_ksu_domain();
@@ -243,6 +260,32 @@ bool susfs_is_current_ksu_domain(void)
 #endif // CONFIG_KSU_SUSFS
 '''
     wr(p, s)
-    print('   [ksu] selinux.c: susfs_is_current_ksu_domain() added')
+    print('   [ksu] selinux.c: susfs SIDs + susfs_is_current_ksu_domain() added')
+
+# call susfs_cache_sids() at the end of cache_sid()
+if 'susfs_cache_sids();' not in s:
+    anchor = '''        pr_info("Cached ksu_file SID: %u\\n", ksu_file_sid);
+    }
+}
+'''
+    assert anchor in s, 'cache_sid() tail anchor missing'
+    s = s.replace(anchor, '''        pr_info("Cached ksu_file SID: %u\\n", ksu_file_sid);
+    }
+
+#ifdef CONFIG_KSU_SUSFS
+    susfs_cache_sids();
+#endif
+}
+''', 1)
+    # prototype at top (function defined at file end)
+    decl_anchor = '#include "ksu.h"\n'
+    assert decl_anchor in s, 'selinux.c ksu.h include missing'
+    s = s.replace(decl_anchor, decl_anchor + '''
+#ifdef CONFIG_KSU_SUSFS
+static void susfs_cache_sids(void);
+#endif
+''', 1)
+    wr(p, s)
+    print('   [ksu] selinux.c: susfs_cache_sids() wired into cache_sid()')
 
 print('   [ksu] SUSFS glue done')
