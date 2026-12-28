@@ -78,6 +78,62 @@ if ! grep -q 'ksu_handle_sys_reboot' kernel/reboot.c; then
   patch -p1 --forward < "$ROOT/cannon-4.14.141-manual-hooks.patch"
 fi
 
+echo "== 3b. pre-inject can_umount/path_umount into fs/namespace.c"
+# KSU's drivers/kernelsu/Kbuild injects these with sed while descending into drivers/,
+# which happens AFTER fs/namespace.o is already compiled -> link-time undefined reference.
+# Inject them here so fs/namespace.o is built with them.
+python3 - <<'PY'
+p = 'fs/namespace.c'
+s = open(p).read()
+if 'int path_umount(struct path *path, int flags)' not in s:
+    anchor = 'static bool is_mnt_ns_file(struct dentry *dentry)'
+    assert anchor in s, 'is_mnt_ns_file anchor missing in fs/namespace.c'
+    inject = (
+        'static int can_umount(const struct path *path, int flags)\n'
+        '{\n'
+        '\tstruct mount *mnt = real_mount(path->mnt);\n'
+        '\tif (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))\n'
+        '\t\treturn -EINVAL;\n'
+        '\tif (!may_mount())\n'
+        '\t\treturn -EPERM;\n'
+        '\tif (path->dentry != path->mnt->mnt_root)\n'
+        '\t\treturn -EINVAL;\n'
+        '\tif (!check_mnt(mnt))\n'
+        '\t\treturn -EINVAL;\n'
+        '\tif (mnt->mnt.mnt_flags & MNT_LOCKED)\n'
+        '\t\treturn -EINVAL;\n'
+        '\tif (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))\n'
+        '\t\treturn -EPERM;\n'
+        '\treturn 0;\n'
+        '}\n'
+        '\n'
+        'int path_umount(struct path *path, int flags)\n'
+        '{\n'
+        '\tstruct mount *mnt = real_mount(path->mnt);\n'
+        '\tint ret;\n'
+        '\n'
+        '\tret = can_umount(path, flags);\n'
+        '\tif (!ret)\n'
+        '\t\tret = do_umount(mnt, flags);\n'
+        '\tdput(path->dentry);\n'
+        '\tmntput_no_expire(mnt);\n'
+        '\treturn ret;\n'
+        '}\n'
+        '\n'
+    )
+    s = s.replace(anchor, inject + anchor, 1)
+    open(p, 'w').write(s)
+    print('   fs/namespace.c: can_umount + path_umount injected')
+h = 'fs/internal.h'
+t = open(h).read()
+if 'int path_umount(' not in t:
+    a = 'extern void __init mnt_init(void);'
+    assert a in t, 'mnt_init anchor missing in fs/internal.h'
+    t = t.replace(a, a + '\nint path_umount(struct path *path, int flags);', 1)
+    open(h, 'w').write(t)
+    print('   fs/internal.h: path_umount declared')
+PY
+
 echo "== 4. defconfig"
 DEF=arch/arm64/configs/cannon_user_defconfig
 sed -i \
