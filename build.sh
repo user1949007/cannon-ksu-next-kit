@@ -310,60 +310,77 @@ if bad:
 print('   susfs kernel patch verified (%d anchors)' % len(need))
 PY
 
-echo "== 4. defconfig"
-DEF=arch/arm64/configs/cannon_user_defconfig
-sed -i \
-  -e 's/^CONFIG_LOCALVERSION_AUTO=y/# CONFIG_LOCALVERSION_AUTO is not set/' \
-  -e 's/^CONFIG_LTO_CLANG=y/# CONFIG_LTO_CLANG is not set/' \
-  -e 's/^CONFIG_CFI_CLANG=y/# CONFIG_CFI_CLANG is not set/' \
-  "$DEF"
-if ! grep -q '^CONFIG_KSU=y' "$DEF"; then
-  cat >> "$DEF" <<EOF
+echo "== 4. config: exact stock MIUI .config (+ KSU/SUSFS), keep stock LTO+CFI"
+mkdir -p "$OUT"
+cp "$ROOT/stock.config" "$OUT/.config"
+python3 - "$OUT/.config" "$LOCALVER" <<'PY'
+import sys
+p, lv = sys.argv[1], sys.argv[2]
+lines = open(p, encoding='utf-8', errors='surrogateescape').read().splitlines()
+out = []
+for l in lines:
+    if l.startswith('CONFIG_LOCALVERSION_AUTO='):
+        out.append('# CONFIG_LOCALVERSION_AUTO is not set')
+    elif l.startswith('CONFIG_LOCALVERSION='):
+        out.append('CONFIG_LOCALVERSION="%s"' % lv)
+    elif l.startswith('CONFIG_DEBUG_INFO='):
+        # debug info is not part of the Image and only bloats the LTO link
+        out.append('# CONFIG_DEBUG_INFO is not set')
+    else:
+        out.append(l)
+have = set(x.split('=')[0].strip() for x in out)
+block = [
+    'CONFIG_KSU=y',
+    'CONFIG_KSU_MANUAL_HOOK=y',
+    '# CONFIG_KSU_DEBUG is not set',
+    'CONFIG_KSU_SUSFS=y',
+    'CONFIG_KSU_SUSFS_SUS_PATH=y',
+    'CONFIG_KSU_SUSFS_SUS_MOUNT=y',
+    'CONFIG_KSU_SUSFS_SUS_KSTAT=y',
+    'CONFIG_KSU_SUSFS_SPOOF_UNAME=y',
+    'CONFIG_KSU_SUSFS_ENABLE_LOG=y',
+    'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y',
+    'CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y',
+    'CONFIG_KSU_SUSFS_OPEN_REDIRECT=y',
+    'CONFIG_KSU_SUSFS_SUS_MAP=y',
+    'CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y',
+]
+for b in block:
+    key = b.split('=')[0].replace('# ', '').strip()
+    if key not in have:
+        out.append(b)
+open(p, 'w', newline='').write('\n'.join(out) + '\n')
+print('   .config seeded from stock.config (LOCALVERSION=%s)' % lv)
+PY
+make O="$OUT" ARCH=arm64 \
+  CC=clang CLANG_TRIPLE=${CROSS} CROSS_COMPILE=${CROSS} \
+  HOSTCC=gcc HOSTCXX=g++ LD=ld.lld \
+  olddefconfig
+grep -q '^CONFIG_LTO_CLANG=y' "$OUT/.config" || { echo "FATAL: CONFIG_LTO_CLANG lost"; exit 1; }
+grep -q '^CONFIG_CFI_CLANG=y' "$OUT/.config" || { echo "FATAL: CONFIG_CFI_CLANG lost"; exit 1; }
+grep -q '^CONFIG_MODVERSIONS=y' "$OUT/.config" || { echo "FATAL: CONFIG_MODVERSIONS lost"; exit 1; }
+grep -q '^CONFIG_KSU=y' "$OUT/.config" || { echo "FATAL: CONFIG_KSU lost"; exit 1; }
+diff -u "$ROOT/stock.config" "$OUT/.config" | grep -E '^[+-][^+-]' > "$OUT/config.diff" || true
+echo "   config delta vs stock ($(wc -l < "$OUT/config.diff" | tr -d ' ') lines):"
+sed 's/^/     /' "$OUT/config.diff"
 
-# KernelSU-Next (added by build.sh)
-CONFIG_LOCALVERSION="$LOCALVER"
-CONFIG_KSU=y
-CONFIG_KSU_MANUAL_HOOK=y
-# CONFIG_KSU_DEBUG is not set
-# CONFIG_IKCONFIG is not set
-# CONFIG_KALLSYMS_ALL is not set
-
-# SUSFS v2.4.0 (added by build.sh)
-CONFIG_KSU_SUSFS=y
-CONFIG_KSU_SUSFS_SUS_PATH=y
-CONFIG_KSU_SUSFS_SUS_MOUNT=y
-CONFIG_KSU_SUSFS_SUS_KSTAT=y
-CONFIG_KSU_SUSFS_SPOOF_UNAME=y
-CONFIG_KSU_SUSFS_ENABLE_LOG=y
-CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
-CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
-CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
-CONFIG_KSU_SUSFS_SUS_MAP=y
-CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
-EOF
-fi
-
-echo "== 5. build Image.gz-dtb (clang 9.0.3, no LTO/CFI, gcc binutils)"
+echo "== 5. build Image.gz-dtb (stock config, clang 9.0.3 + ld.lld, LTO+CFI ON like stock)"
 export PATH="$CLANG_DIR/bin:$PATH"
 make O="$OUT" ARCH=arm64 \
   CC=clang CLANG_TRIPLE=${CROSS} CROSS_COMPILE=${CROSS} \
-  HOSTCC=gcc HOSTCXX=g++ \
-  KBUILD_BUILD_USER=builder KBUILD_BUILD_HOST=c4-miui-ota-bd094.bj \
-  KBUILD_BUILD_TIMESTAMP="$BUILD_TS" \
-  KSU_VERSION_OVERRIDE="$KSU_VERSION" \
-  cannon_user_defconfig
-make O="$OUT" ARCH=arm64 \
-  CC=clang CLANG_TRIPLE=${CROSS} CROSS_COMPILE=${CROSS} \
-  HOSTCC=gcc HOSTCXX=g++ \
+  HOSTCC=gcc HOSTCXX=g++ LD=ld.lld \
   KBUILD_BUILD_USER=builder KBUILD_BUILD_HOST=c4-miui-ota-bd094.bj \
   KBUILD_BUILD_TIMESTAMP="$BUILD_TS" \
   KSU_VERSION_OVERRIDE="$KSU_VERSION" \
   -j"$JOBS" Image.gz-dtb
 
+echo "== 5b. ABI self-check: built kernel vs stock vendor modules (WiFi/BT/GPS/FM)"
+python3 "$ROOT/verify_compat.py" "$OUT/Module.symvers" "$ROOT/expected_module_crcs.json"
+
 IMG=$OUT/arch/arm64/boot/Image.gz-dtb
 ls -lh "$IMG"
 
-echo "== 6. sanity: version string in kernel"
+echo "== 6. sanity: version string + UAPI5 / SUSFS / CFI markers in kernel"
 python3 - "$IMG" <<'PY'
 import sys, zlib
 d = open(sys.argv[1], 'rb').read()
@@ -371,6 +388,20 @@ o = zlib.decompressobj(16 + zlib.MAX_WBITS)
 u = o.decompress(d[:4 * 1024 * 1024])
 i = u.find(b'Linux version 4.14')
 print('   ', u[i:i + 120].split(b'\0')[0].decode('latin1'))
+need = {
+    b'4.14.141-g602b429 SMP preempt mod_unload modversions aarch64': 'vermagic',
+    b'services triggered': 'KSU UAPI5 EVENT_SERVICES',
+    b'__cfi_slowpath': 'CFI slowpath export (vendor modules)',
+    b'v2.4.0': 'SUSFS version',
+}
+bad = 0
+for pat, label in need.items():
+    ok = pat in u
+    print('   [%s] %s' % ('OK' if ok else 'MISSING', label))
+    if not ok:
+        bad += 1
+if bad:
+    sys.exit(1)
 PY
 
 echo "== 7. repack boot.img"

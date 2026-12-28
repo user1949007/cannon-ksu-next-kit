@@ -79,16 +79,21 @@ jobs:
           fi
           curl -sS -X DELETE -H "$AUTH" -H "$ACC" "$API/git/refs/tags/$TAG" >/dev/null || true
 
-          cat > release_notes.md <<'EOF'
-          ## KernelSU-Next v3.4.2 for Redmi Note 9 5G (cannon / M2007J22C)
+          cat > release_notes.md <<'MDEOF'
+          ## KernelSU-Next v3.4.2 + SUSFS v2.4.0 for Redmi Note 9 5G (cannon / M2007J22C)
 
-          Kernel `4.14.141-g602b429` with **KernelSU-Next v3.4.0-legacy driver (manual hook)**, manager/ksud version `33355`.
+          Kernel `4.14.141-g602b429`, built from the stock MIUI `.config` with the stock
+          clang 9.0.3 (r353983c) toolchain, **LTO + CFI + MODVERSIONS kept enabled** exactly
+          like the stock kernel so `/vendor/lib/modules` (WiFi/BT/GPS/FM) load normally.
+
+          - KernelSU-Next driver `v3.4.0-legacy` (manual hook, `KSU_VERSION=33355`) + UAPI 5 backport -> works with the v3.4.2 manager/ksud (root + module UI)
+          - SUSFS `v2.4.0` kernel patch (sus_path / sus_mount / sus_kstat / spoof_uname / open_redirect / sus_map ...)
 
           ### Files
           | File | Path in device | Notes |
           |---|---|---|
-          | `boot_ksu_next_v3.4.2_cannon.img` | `boot` | patched boot image (kernel + stock ramdisk/dtb, AVB-hash refreshed) |
-          | `vbmeta_disabled.img` | `vbmeta` | AVB verification disabled (flags=2), needed on some unlocked bootloaders |
+          | `boot_ksu_next_v3.4.2_cannon.img` | `boot` | patched boot image (kernel + stock ramdisk/dtb, AVB hash refreshed) |
+          | `vbmeta_disabled.img` | `vbmeta` | AVB verification disabled (flags=2), 4096 bytes like stock |
           | `KernelSU_Next_v3.4.2_33355-release.apk` | Android app | manager APK, install after boot |
           | `SHA256SUMS` | - | verify with `sha256sum -c SHA256SUMS` |
           | `flash_boot.bat` / `flash_boot.sh` | PC | one-click fastboot flash helper |
@@ -101,14 +106,15 @@ jobs:
           fastboot flash vbmeta vbmeta_disabled.img
           fastboot reboot
           ```
-          Then install the APK and open it - it should show `Installed - 33355`.
+          Then install the APK and open it. Home card should read `工作中` and
+          `版本：... (33355-5)` (the `-5` is the UAPI version), with Superuser / Module tabs.
 
           ### Notes
-          - `uname -r` stays `4.14.141-g602b429`, `vermagic` matches stock vendor modules.
+          - `uname -r` stays `4.14.141-g602b429`; vermagic matches stock vendor modules.
+          - Stock `Module.symvers` CRC check is enforced in CI: every symbol imported by the stock
+            `bt_drv.ko / wlan_drv_gen4m.ko / wmt_drv.ko / gps_drv.ko / fmradio_drv.ko` matches.
           - ramdisk / dtb / cmdline are byte-identical to the stock MIUI 12 boot image.
-          - AVB hash descriptor + footer are recomputed for the new image size.
-          - This kernel contains KernelSU-Next ONLY (no SUSFS kernel patch yet).
-          EOF
+          MDEOF
 
           TAG="$TAG" python3 - <<'PY' > release.json
           import json, os
