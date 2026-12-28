@@ -20,6 +20,10 @@ LOCALVER=${LOCALVER:--g602b429}
 BUILD_TS=${BUILD_TS:-"Wed Nov 18 12:36:13 CST 2020"}
 
 echo "== [diag] toolchain"
+# give the LTO vmlinux.o link some extra headroom if the runner allows swap
+if [ ! -e /swapfile ]; then
+  (fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile) >/dev/null 2>&1 || echo "   swap setup skipped"
+fi
 "$CLANG_DIR/bin/clang" --version | head -1
 
 echo "== [diag] kernel source (MiCode cannon-q-oss, 4.14.141) - NO KSU/SUSFS"
@@ -84,4 +88,54 @@ python3 "$ROOT/verify_compat.py" "$OUT/Module.symvers" "$ROOT/expected_kernel_cr
 RC=$?
 set -e
 echo "   verify_compat exit code: $RC (0 = stock-only build is ABI-compatible)"
+
+echo "== [diag] struct-module layout probe: build a trivial module and compare with stock .ko"
+M=/tmp/layout_probe
+rm -rf "$M" && mkdir -p "$M"
+cat > "$M/probe.c" <<'CEOF'
+#include <linux/module.h>
+#include <linux/init.h>
+static int __init probe_init(void) { return 0; }
+static void __exit probe_exit(void) { }
+module_init(probe_init);
+module_exit(probe_exit);
+MODULE_LICENSE("GPL");
+CEOF
+echo 'obj-m := probe.o' > "$M/Makefile"
+make -C "$SRC" O="$OUT" ARCH=arm64 \
+  CC=clang CLANG_TRIPLE=${CROSS} CROSS_COMPILE=${CROSS} \
+  HOSTCC=gcc HOSTCXX=g++ LD=ld.lld \
+  M="$M" modules || echo "probe module build failed"
+python3 - "$M/probe.ko" <<'PY' || true
+import struct, sys
+
+def dump(p):
+    d = open(p, 'rb').read()
+    e_shoff = struct.unpack_from('<Q', d, 0x28)[0]
+    es, en, si = struct.unpack_from('<HHH', d, 0x3a)
+    secs = []
+    for i in range(en):
+        secs.append(struct.unpack_from('<IIQQQQIIQQ', d, e_shoff + i * es))
+    shstr = secs[si]
+    st = d[shstr[4]:shstr[4] + shstr[5]]
+    def nm(s):
+        return st[s[0]:st.find(b'\0', s[0])].decode()
+    by = {nm(s): s for s in secs}
+    tm = by.get('.gnu.linkonce.this_module')
+    print('BUILT sizeof(struct module) = %d (0x%x)   [stock bt_drv.ko = 0x340]' % (tm[5], tm[5]))
+    rela = by.get('.rela.gnu.linkonce.this_module')
+    if rela:
+        symtab = secs[rela[6]]
+        strtab = secs[symtab[6]]
+        for k in range(rela[5] // 24):
+            off, info, addend = struct.unpack_from('<QQq', d, rela[4] + k * 24)
+            symidx = info >> 32
+            so = symtab[4] + symidx * 24
+            snm = struct.unpack_from('<I', d, so)[0]
+            sname = strtab[4] + snm
+            symname = d[sname:d.find(b'\0', sname)].decode()
+            print('BUILT rela %-14s off 0x%x   [stock: init@0x158 exit@0x310]' % (symname, off))
+
+dump(sys.argv[1])
+PY
 echo "DIAG_DONE rc=$RC"

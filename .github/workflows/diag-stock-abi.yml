@@ -50,4 +50,5 @@ jobs:
             out_stock/Module.symvers
             out_stock/.config
             out_stock/config.diff
+            out_stock/vmlinux
           if-no-files-found: ignore
