@@ -73,6 +73,9 @@ PY
     sed -i '$i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 fi
 
+echo "== 2b. KernelSU-side SUSFS glue (sys_reboot dispatch, susfs_init, ksu domain)"
+python3 "$ROOT/ksu_susfs_glue.py" drivers/kernelsu
+
 echo "== 3. manual hooks patch (drivers/input, fs/exec, fs/open, fs/read_write, fs/stat, kernel/reboot)"
 if ! grep -q 'ksu_handle_sys_reboot' kernel/reboot.c; then
   patch -p1 --forward < "$ROOT/cannon-4.14.141-manual-hooks.patch"
@@ -264,6 +267,46 @@ printf '%s' "$CONFIG_LOCALVERSION"
 SETLOCAL
 chmod +x scripts/setlocalversion
 
+echo "== 3e. SUSFS v2.4.0 kernel patch (+ 4.14.141 reject fixups)"
+if ! grep -q 'susfs_is_inode_sus_path' fs/namei.c; then
+  set +e
+  patch -p1 --forward --no-backup-if-mismatch < "$ROOT/susfs_patch_to_4.14.patch" > "$OUT/susfs_patch.log" 2>&1
+  rc=$?
+  set -e
+  grep -E '^patching file|FAILED|rejects' "$OUT/susfs_patch.log" || true
+  find . -name '*.rej' -delete
+  find . -name '*.orig' -delete
+  python3 "$ROOT/susfs_fixups.py" .
+else
+  echo "   susfs kernel patch already applied"
+fi
+python3 - <<'PY'
+import os, sys
+need = [
+    ('fs/susfs.c', 'susfs_add_sus_path'),
+    ('include/linux/susfs.h', 'SUSFS_VERSION'),
+    ('include/linux/susfs_def.h', 'CMD_SUSFS_ADD_SUS_PATH'),
+    ('fs/Makefile', 'susfs.o'),
+    ('fs/readdir.c', 'susfs_is_inode_sus_path(inode)'),
+    ('fs/notify/fdinfo.c', 'orig_flow:'),
+    ('fs/proc/task_mmu.c', 'susfs_def.h'),
+    ('security/selinux/avc.c', 'susfs_is_avc_log_spoofing_enabled'),
+    ('fs/namei.c', 'susfs_is_inode_sus_path'),
+    ('fs/stat.c', 'susfs_is_inode_sus_kstat'),
+]
+bad = []
+for path, pat in need:
+    if not os.path.exists(path):
+        bad.append('missing file ' + path); continue
+    if pat not in open(path, encoding='utf-8', errors='surrogateescape').read():
+        bad.append('%s missing in %s' % (pat, path))
+if bad:
+    print('FATAL: susfs patch verification failed:')
+    for b in bad: print('   -', b)
+    sys.exit(1)
+print('   susfs kernel patch verified (%d anchors)' % len(need))
+PY
+
 echo "== 4. defconfig"
 DEF=arch/arm64/configs/cannon_user_defconfig
 sed -i \
@@ -281,6 +324,19 @@ CONFIG_KSU_MANUAL_HOOK=y
 # CONFIG_KSU_DEBUG is not set
 # CONFIG_IKCONFIG is not set
 # CONFIG_KALLSYMS_ALL is not set
+
+# SUSFS v2.4.0 (added by build.sh)
+CONFIG_KSU_SUSFS=y
+CONFIG_KSU_SUSFS_SUS_PATH=y
+CONFIG_KSU_SUSFS_SUS_MOUNT=y
+CONFIG_KSU_SUSFS_SUS_KSTAT=y
+CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+CONFIG_KSU_SUSFS_ENABLE_LOG=y
+CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+CONFIG_KSU_SUSFS_SUS_MAP=y
+CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
 EOF
 fi
 
