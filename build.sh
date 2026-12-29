@@ -264,25 +264,6 @@ if 'atomic_t filter_count;' in s:
     raise SystemExit('FATAL: Kbuild still injects filter_count')
 PY
 
-echo "== 3g. bypass MODVERSIONS CRC mismatch in module loader (stock vendor CRCs drift)"
-python3 - <<'PY'
-p = 'kernel/module.c'
-s = open(p, encoding='utf-8', errors='surrogateescape').read()
-tag = 'cannon kit: accept stock vendor CRCs'
-if tag not in s:
-    old = '\t\tif (versions[i].crc == crcval)\n\t\t\treturn 1;'
-    assert old in s, 'check_version crc compare anchor not found in kernel/module.c'
-    new = ('\t\t/* ' + tag + ': vendor .ko carry stock genksyms CRCs; symbol\n'
-           '\t\t * presence and struct layout are verified separately */\n'
-           '\t\tif (versions[i].crc == crcval || true)\n'
-           '\t\t\treturn 1;')
-    s = s.replace(old, new, 1)
-    open(p, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(s)
-    print('   kernel/module.c check_version: CRC mismatch tolerated')
-else:
-    print('   kernel/module.c already patched')
-PY
-
 echo "== 3c. neutralize scripts/setlocalversion (stock vermagic has no + suffix)"
 cat > scripts/setlocalversion <<'SETLOCAL'
 #!/bin/sh
@@ -465,9 +446,11 @@ python3 - "$IMG" <<'PY'
 import sys, zlib
 d = open(sys.argv[1], 'rb').read()
 o = zlib.decompressobj(16 + zlib.MAX_WBITS)
-u = o.decompress(d[:4 * 1024 * 1024])
+u = o.decompress(d, 256 * 1024 * 1024)
 i = u.find(b'Linux version 4.14')
-print('   ', u[i:i + 120].split(b'\0')[0].decode('latin1'))
+print('   decompressed Image bytes:', len(u), 'linux_banner at', i)
+if i >= 0:
+    print('   ', u[i:i + 120].split(b'\0')[0].decode('latin1', 'replace'))
 need = {
     b'4.14.141-g602b429 SMP preempt mod_unload modversions aarch64': 'vermagic',
     b'services triggered': 'KSU UAPI5 EVENT_SERVICES',

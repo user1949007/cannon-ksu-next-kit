@@ -126,11 +126,10 @@ def main():
         print('   ABI NOT COMPATIBLE: %d symbols required by vendor modules are missing' % len(missing))
         return 1
     if crc_bad:
-        print('   NOTE: %d symbols have drifted genksyms CRCs; module loader CRC check is'
+        print('   ABI NOT COMPATIBLE: %d symbols have drifted genksyms CRCs (stock ABI drift)'
               % len(crc_bad))
-        print('         bypassed in kernel/module.c (check_version) and struct layout is')
-        print('         verified separately (5c probe + ABI safety)')
-    print('   OK: every symbol imported by stock vendor modules is exported with compatible ABI')
+        return 1
+    print('   OK: stock vendor module ABI fully compatible (all CRCs + symbols match)')
     return 0
 
 
