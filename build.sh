@@ -18,7 +18,9 @@ KSU_REF=${KSU_REF:-v3.4.0-legacy}
 KSU_VERSION=${KSU_VERSION:-33355}
 # stock kernel version tag so vermagic matches /vendor/lib/modules
 LOCALVER=${LOCALVER:--g602b429}
-BUILD_TS=${BUILD_TS:-"Wed Nov 18 12:36:13 CST 2020"}
+# build timestamp: identifiable "uname -v" marker (not part of vermagic, does not
+# affect vendor module loading); stock value was Wed Nov 18 12:36:13 CST 2020
+BUILD_TS=${BUILD_TS:-"Tue Dec 29 19:00:00 CST 2026"}
 
 echo "== 0. toolchain check"
 command -v make git bc flex bison python3 >/dev/null

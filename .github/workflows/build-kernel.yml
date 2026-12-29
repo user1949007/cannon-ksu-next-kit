@@ -98,7 +98,8 @@ jobs:
 
           - KernelSU-Next 驱动 `v3.4.0-legacy`（manual hook，`KSU_VERSION=33355`）+ UAPI 5 适配，对应 v3.4.2 管理器 / ksud（root 授权 + 模块界面）
           - SUSFS `v2.4.0` 内核补丁（sus_path / sus_mount / sus_kstat / spoof_uname / open_redirect / sus_map 等）
-          - 本版修复：重启后管理器不再显示「不支持 | 未集成」。内核在管理器查询信息或申请 root 时按调用者 uid 现场识别管理器，不用重装 APK
+          - 本版修复：重启后管理器显示「不支持 | 未集成」。根因是冷启动后 ksu_manager_appid 为空，Zygote 分叉管理器进程时 `is_uid_manager()` 不命中 → 该进程没关 seccomp、也没装驱动 fd，`get_info` 的 reboot-magic 安装 fd 被 seccomp 拦截。现在内核在 `setresuid` 阶段按新 uid 查 `packages.list` 识别管理器包名，通用管理器进程直接拿到「关 seccomp + 装 fd」，重启后不用重装 APK
+          - 内核 `uname -v` 时间戳改为 `Tue Dec 29 19:00:00 CST 2026`（仅用于确认刷入新版；vermagic 不含编译时间，不影响 vendor 模块）
 
           ### 文件说明
           | 文件 | 刷入位置 | 说明 |

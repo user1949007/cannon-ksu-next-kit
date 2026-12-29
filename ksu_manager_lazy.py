@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lazy manager identification driven by the manager app itself (legacy driver).
+"""Identify the KernelSU-Next manager on demand (legacy manual-hook driver).
 
 Why
 ---
@@ -7,24 +7,31 @@ On this 4.14 manual-hook build the manager app is only recognized when
 `ksu_manager_appid` gets set by track_throne() at some boot/runtime event
 (ksud post-fs-data / boot-completed / packages.list write / rename hook).
 If none of those fire before the user opens the manager, `is_manager()` is
-false -> get_info() has no KSU_GET_INFO_FLAG_MANAGER flag ->
-the manager shows "不支持 | 未集成" and refuses to grant root, until the APK
-is reinstalled (which rewrites packages.list).
+false -> get_info() has no KSU_GET_INFO_FLAG_MANAGER flag -> the manager
+shows "不支持 | 未集成" and refuses to grant root, until the APK is
+reinstalled (which rewrites packages.list).
 
-Fix
----
-Make the kernel identify the manager on demand, from the calling process:
+There is a second, deeper consequence: `ksu_handle_setresuid()` only calls
+disable_seccomp() + ksu_install_fd() for the manager when is_uid_manager()
+is true at setresuid time. If the appid is still -1 when the manager
+process is forked, the process keeps the zygote seccomp filter (which
+blocks the reboot-magic fd install) and never receives the ksu driver fd,
+so its get_info() cannot even reach the kernel.
 
-  * in do_get_info() / do_get_info_legacy(): if ksu_manager_appid is invalid,
-    try track_throne_for_current() for the calling uid before answering;
-  * in allowed_for_su(): same, before the GRANT_ROOT permission check.
+Fix 1 (cannon: setresuid-time lookup, the one that actually matters)
+--------------------------------------------------------------------
+In `ksu_handle_setresuid()`, before `is_uid_manager(new_uid)` is checked:
+if ksu_manager_appid is invalid, resolve the package of `new_uid` from
+/data/system/packages.list; when it is the manager package
+("com.rifsxd.ksunext"), call ksu_set_manager_appid(appid). The following
+is_uid_manager(new_uid) then succeeds and the fresh manager process gets
+seccomp disabled + ksu fd installed immediately.
 
-track_throne_for_current():
-  1. parse /data/system/packages.list for an entry whose uid == current uid
-     (we only need the package name of the caller);
-  2. run search_manager("/data/app", 2, ...) but filter is_manager_apk() to
-     APK paths containing that package name -> only one signature check;
-  3. crown_manager() sets ksu_manager_appid.
+Fix 2 (get_info-time lookup, signed fallback)
+---------------------------------------------
+In do_get_info() / do_get_info_legacy() / allowed_for_su(): if
+ksu_manager_appid is invalid, scan only the calling package's base.apk
+(signature-checked by is_manager_apk) and crown it.
 
 Idempotent; run on drivers/kernelsu after ksu_manager_restore.py.
 """
@@ -42,7 +49,7 @@ def wr(p, s):
 
 
 # ---------------------------------------------------------------------------
-# 1. manager/throne_tracker.c
+# 1. manager/throne_tracker.c : lazy per-caller lookup (signature checked)
 # ---------------------------------------------------------------------------
 p = root + '/manager/throne_tracker.c'
 s = rd(p)
@@ -155,16 +162,123 @@ out_revert:
 }
 '''
     s = s + lazy_fn
-
-wr(p, s)
+    wr(p, s)
 assert 'void track_throne_for_current(void)' in rd(p)
-print('   throne_tracker.c: lazy manager lookup added')
+
+# ---------------------------------------------------------------------------
+# 1b. manager/throne_tracker.c : setresuid-time lookup (package name only)
+# ---------------------------------------------------------------------------
+s = rd(p)
+if 'track_throne_for_uid' not in s:
+    uid_fn = r'''
+
+/* cannon: block-read /data/system/packages.list, return the package that
+ * owns @appid (packages.list column 2 = appid). 0 on hit, negative else. */
+static int lazy_find_pkg_by_uid(u32 appid, char *out, size_t outlen)
+{
+	struct file *fp;
+	char *buf;
+	size_t carry = 0;
+	const size_t chunk = 4096;
+	loff_t pos = 0;
+	ssize_t n;
+	int ret = -ENOENT;
+
+	fp = filp_open(SYSTEM_PACKAGES_LIST_PATH, O_RDONLY, 0);
+	if (IS_ERR(fp))
+		return PTR_ERR(fp);
+	buf = kmalloc(2 * chunk + KSU_MAX_PACKAGE_NAME, GFP_KERNEL);
+	if (!buf) {
+		filp_close(fp, 0);
+		return -ENOMEM;
+	}
+	for (;;) {
+		char *line;
+
+		n = kernel_read(fp, buf + carry, chunk, &pos);
+		if (n <= 0)
+			break;
+		n += carry;
+		buf[n] = '\0';
+		line = buf;
+		while (line < buf + n) {
+			char *nl = strchr(line, '\n');
+			char *p, *pkg, *uid_s;
+			u32 v;
+
+			if (!nl)
+				break;
+			*nl = '\0';
+			p = line;
+			pkg = strsep(&p, " ");
+			uid_s = p ? strsep(&p, " ") : NULL;
+			if (pkg && uid_s && !kstrtou32(uid_s, 10, &v) && v == appid) {
+				strscpy(out, pkg, outlen);
+				ret = 0;
+				break;
+			}
+			line = nl + 1;
+		}
+		if (ret == 0)
+			break;
+		carry = (size_t)(buf + n - line);
+		if (carry >= chunk)
+			carry = 0;
+		if (carry)
+			memmove(buf, line, carry);
+	}
+	kfree(buf);
+	filp_close(fp, 0);
+	return ret;
+}
+
+/* cannon: identify the manager from the uid being assumed. Called from
+ * ksu_handle_setresuid() BEFORE is_uid_manager(new_uid): when the package
+ * is the manager's, ksu_set_manager_appid() makes that check succeed so
+ * the new manager process gets seccomp disabled and the ksu fd installed
+ * before it ever calls get_info(). */
+void track_throne_for_uid(uid_t uid)
+{
+	u32 appid = (u32)uid % 100000;
+	char pkg[KSU_MAX_PACKAGE_NAME];
+	const struct cred *old_cred;
+
+	if (ksu_is_manager_appid_valid())
+		return;
+	if (!ksu_cred)
+		return;
+	if (appid < 10000 || appid > 19999)
+		return;
+
+	pkg[0] = '\0';
+	old_cred = override_creds(ksu_cred);
+	lazy_find_pkg_by_uid(appid, pkg, sizeof(pkg));
+	revert_creds(old_cred);
+
+	if (strcmp(pkg, "com.rifsxd.ksunext") != 0)
+		return;
+
+	ksu_set_manager_appid(appid);
+	pr_info("%s: manager identified by setuid: appid=%u pkg=%s\n",
+		__func__, appid, pkg);
+}
+'''
+    s = s + uid_fn
+    wr(p, s)
+assert 'void track_throne_for_uid(uid_t uid)' in rd(p)
+print('   throne_tracker.c: lazy manager lookup + setuid lookup added')
 
 # ---------------------------------------------------------------------------
 # 2. manager/throne_tracker.h
 # ---------------------------------------------------------------------------
 p = root + '/manager/throne_tracker.h'
 s = rd(p)
+if '#include <linux/uidgid.h>' not in s:
+    inc = '#include <linux/types.h>\n'
+    assert inc in s, 'h: types include anchor missing'
+    s = s.replace(inc, inc + '#include <linux/uidgid.h>\n', 1)
+    wr(p, s)
+    s = rd(p)
 if 'track_throne_for_current' not in s:
     a1 = 'static inline void track_throne(bool prune_only)\n{\n    (void)prune_only;\n}\n'
     assert a1 in s, 'h: disabled-branch anchor missing'
@@ -173,8 +287,19 @@ if 'track_throne_for_current' not in s:
     assert a2 in s, 'h: else-branch anchor missing'
     s = s.replace(a2, a2 + '\nvoid track_throne_for_current(void);\n', 1)
     wr(p, s)
+    s = rd(p)
 assert 'track_throne_for_current' in rd(p)
-print('   throne_tracker.h: prototype added')
+
+if 'track_throne_for_uid' not in s:
+    a1 = 'static inline void track_throne_for_current(void)\n{\n}\n'
+    assert a1 in s, 'h: disabled track_throne_for_current anchor missing'
+    s = s.replace(a1, a1 + '\nstatic inline void track_throne_for_uid(uid_t uid)\n{\n    (void)uid;\n}\n', 1)
+    a2 = 'void track_throne_for_current(void);\n'
+    assert a2 in s, 'h: else track_throne_for_current anchor missing'
+    s = s.replace(a2, a2 + '\nvoid track_throne_for_uid(uid_t uid);\n', 1)
+    wr(p, s)
+assert 'track_throne_for_uid' in rd(p)
+print('   throne_tracker.h: prototypes added')
 
 # ---------------------------------------------------------------------------
 # 3. supercall/dispatch.c  (get_info + get_info_legacy)
@@ -226,4 +351,33 @@ if 'track_throne_for_current' not in s:
     wr(p, s)
 assert 'track_throne_for_current();' in rd(p)
 print('   perm.c: allowed_for_su() lazy lookup added')
+
+# ---------------------------------------------------------------------------
+# 5. hook/setuid_hook.c : identify the manager on setresuid (the real fix)
+# ---------------------------------------------------------------------------
+p = root + '/hook/setuid_hook.c'
+s = rd(p)
+if '#include "manager/throne_tracker.h"' not in s:
+    inc = '#include "manager/manager_identity.h"\n'
+    assert inc in s, 'setuid_hook.c include anchor missing'
+    s = s.replace(inc, inc + '#include "manager/throne_tracker.h"\n', 1)
+
+old = ('    pr_info("handle_setresuid from %d to %d\\n", old_uid, new_uid);\n'
+       '\n'
+       '    if (unlikely(is_uid_manager(new_uid))) {')
+if 'track_throne_for_uid(new_uid);' not in s:
+    assert old in s, 'setuid_hook.c setresuid anchor missing'
+    new = ('    pr_info("handle_setresuid from %d to %d\\n", old_uid, new_uid);\n'
+           '\n'
+           '    /* cannon: cold boot leaves ksu_manager_appid unset. Identify the\n'
+           '     * manager from the uid being assumed so its process gets seccomp\n'
+           '     * disabled + the ksu driver fd installed before it calls get_info(). */\n'
+           '    if (!ksu_is_manager_appid_valid())\n'
+           '        track_throne_for_uid(new_uid);\n'
+           '\n'
+           '    if (unlikely(is_uid_manager(new_uid))) {')
+    s = s.replace(old, new, 1)
+wr(p, s)
+assert 'track_throne_for_uid(new_uid);' in rd(p)
+print('   setuid_hook.c: setresuid manager lookup added')
 print('   ksu manager lazy lookup patch applied')
