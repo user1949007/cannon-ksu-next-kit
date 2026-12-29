@@ -79,6 +79,9 @@ python3 "$ROOT/ksu_susfs_glue.py" drivers/kernelsu
 echo "== 2c. KernelSU UAPI 5 backport (matches v3.4.2 manager/ksud UAPI)"
 python3 "$ROOT/ksu_uapi5_backport.py" drivers/kernelsu
 
+echo "== 2d. restore manager identity on every boot (track_throne(false) at post-fs-data + boot-completed)"
+python3 "$ROOT/ksu_manager_restore.py" drivers/kernelsu
+
 echo "== 3. manual hooks patch (drivers/input, fs/exec, fs/open, fs/read_write, fs/stat, kernel/reboot)"
 if ! grep -q 'ksu_handle_sys_reboot' kernel/reboot.c; then
   patch -p1 --forward < "$ROOT/cannon-4.14.141-manual-hooks.patch"
